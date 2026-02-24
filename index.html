@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>牛排牌（3/6可互换 + 对子优先 + ♠A+JQK最高）</title>
+  <style>
+    body { font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial; margin: 16px; }
+    h1 { font-size: 18px; margin: 0 0 10px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    .btn { padding: 8px 10px; border: 1px solid #ccc; border-radius: 10px; background: #fff; cursor: pointer; }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+    .panel { border: 1px solid #e5e5e5; border-radius: 14px; padding: 12px; margin-top: 12px; }
+    .deck { display: grid; grid-template-columns: repeat(13, minmax(44px, 1fr)); gap: 6px; }
+    .card {
+      border: 1px solid #ddd; border-radius: 10px; padding: 8px 6px;
+      text-align: center; cursor: pointer; user-select: none;
+      background: #fff;
+    }
+    .card.red { color: #c62828; }
+    .card.selected { outline: 2px solid #111; }
+    .card.disabled { opacity: .35; pointer-events: none; }
+    .label { font-size: 12px; color: #666; margin-bottom: 6px; }
+    .hand { display: flex; gap: 8px; flex-wrap: wrap; }
+    .pill { border: 1px solid #ddd; border-radius: 999px; padding: 6px 10px; }
+    .resultBox { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+    .slot { border: 1px dashed #bbb; border-radius: 12px; padding: 10px; min-height: 64px; }
+    .slotTitle { font-size: 12px; color: #666; margin-bottom: 6px; }
+    .big { font-size: 22px; font-weight: 700; }
+    .muted { color: #666; }
+    .note { font-size: 12px; color: #666; line-height: 1.5; margin-top: 10px; }
+  </style>
+</head>
+<body>
+  <h1>牛排牌（3/6可互换 + 对子优先 + ♠A+J/Q/K最高）</h1>
+
+  <div class="row">
+    <button id="resetBtn" class="btn">Reset</button>
+    <button id="undoBtn" class="btn">Undo</button>
+    <div class="muted">选 5 张牌后自动出结果（下面3张 / 上面2张）</div>
+  </div>
+
+  <div class="panel">
+    <div class="label">你已选择（最多 5 张）</div>
+    <div id="chosen" class="hand"></div>
+  </div>
+
+  <div class="panel">
+    <div class="label">桌上 52 张（点击选择）</div>
+    <div id="deck" class="deck"></div>
+  </div>
+
+  <div class="panel">
+    <div class="label">结果</div>
+    <div id="score" class="big">—</div>
+    <div class="resultBox">
+      <div class="slot">
+        <div class="slotTitle">下面 3 张（必须凑整十：10 或 20）</div>
+        <div id="bottom3" class="hand"></div>
+      </div>
+      <div class="slot">
+        <div class="slotTitle">上面 2 张（算点数；♠A+J/Q/K最高，其次对子）</div>
+        <div id="top2" class="hand"></div>
+      </div>
+    </div>
+    <div id="details" class="note"></div>
+  </div>
+
+<script>
+(function () {
+  // ----- Card helpers -----
+  const SUITS = [
+    { s: "♠", color: "black" },
+    { s: "♥", color: "red" },
+    { s: "♦", color: "red" },
+    { s: "♣", color: "black" },
+  ];
+  const RANKS = ["A","2","3","4","5","6","7","8","9","10","J","Q","K"];
+
+  function rankToPoint(rank) {
+    if (rank === "A") return 1;
+    if (rank === "J" || rank === "Q" || rank === "K") return 10;
+    return parseInt(rank, 10);
+  }
+
+  function cardLabel(c) { return `${c.rank}${c.suit}`; }
+  function is36Rank(rank) { return rank === "3" || rank === "6"; }
+  function isFaceJQK(rank) { return rank === "J" || rank === "Q" || rank === "K"; }
+
+  // ----- Build deck -----
+  const deck = [];
+  for (const suit of SUITS) {
+    for (const rank of RANKS) {
+      deck.push({
+        id: `${rank}${suit.s}`,
+        rank,
+        suit: suit.s,
+        color: suit.color,
+        basePoint: rankToPoint(rank)
+      });
+    }
+  }
+
+  // ----- State -----
+  let chosen = []; // array of card objects (max 5)
+
+  // ----- DOM -----
+  const deckEl = document.getElementById("deck");
+  const chosenEl = document.getElementById("chosen");
+  const resetBtn = document.getElementById("resetBtn");
+  const undoBtn = document.getElementById("undoBtn");
+  const scoreEl = document.getElementById("score");
+  const bottom3El = document.getElementById("bottom3");
+  const top2El = document.getElementById("top2");
+  const detailsEl = document.getElementById("details");
+
+  // ----- Render deck -----
+  function renderDeck() {
+    deckEl.innerHTML = "";
+    const chosenIds = new Set(chosen.map(c => c.id));
+
+    for (const c of deck) {
+      const div = document.createElement("div");
+      div.className = `card ${c.color === "red" ? "red" : ""}`;
+      if (chosenIds.has(c.id)) div.classList.add("selected");
+      if (chosen.length >= 5 && !chosenIds.has(c.id)) div.classList.add("disabled");
+
+      div.textContent = cardLabel(c);
+      div.title = `点数: ${c.basePoint}${is36Rank(c.rank) ? "（可当3或6）" : ""}`;
+
+      div.addEventListener("click", () => {
+        if (chosenIds.has(c.id)) {
+          chosen = chosen.filter(x => x.id !== c.id);
+        } else {
+          if (chosen.length < 5) chosen.push(c);
+        }
+        renderAll();
+      });
+
+      deckEl.appendChild(div);
+    }
+  }
+
+  function renderChosen() {
+    chosenEl.innerHTML = "";
+    if (chosen.length === 0) {
+      const span = document.createElement("span");
+      span.className = "muted";
+      span.textContent = "（还没选牌）";
+      chosenEl.appendChild(span);
+      return;
+    }
+    for (const c of chosen) {
+      const p = document.createElement("div");
+      p.className = "pill";
+      p.textContent = cardLabel(c);
+      chosenEl.appendChild(p);
+    }
+  }
+
+  function clearNode(el) { while (el.firstChild) el.removeChild(el.firstChild); }
+
+function renderResult(result) {
+  while (bottom3El.firstChild) bottom3El.removeChild(bottom3El.firstChild);
+  while (top2El.firstChild) top2El.removeChild(top2El.firstChild);
+  detailsEl.textContent = "";
+
+  if (!result) {
+    scoreEl.textContent = "—";
+    return;
+  }
+
+  if (result.bottom3.length === 0) {
+    scoreEl.textContent = "0 点";
+    detailsEl.textContent = "没牛（无法找到任意三张凑整十）。";
+    return;
+  }
+
+  // ====== 这里是你新的显示逻辑 ======
+  if (result.specialPreferred) {
+    scoreEl.textContent = "牛冬菇！🎉";
+  } else if (result.pairPreferred) {
+    const r = result.top2[0].rank;
+    scoreEl.textContent = `Pair ${r} 宝宝😉`;
+  } else {
+    scoreEl.textContent = `${result.points} 点`;
+  }
+  // ===================================
+
+  for (const c of result.bottom3) {
+    const p = document.createElement("div");
+    p.className = "pill";
+    p.textContent = cardLabel(c);
+    bottom3El.appendChild(p);
+  }
+
+  for (const c of result.top2) {
+    const p = document.createElement("div");
+    p.className = "pill";
+    p.textContent = cardLabel(c);
+    top2El.appendChild(p);
+  }
+
+  const flags = [];
+  if (result.specialPreferred) flags.push("触发最高牌型：♠A + J/Q/K");
+  else if (result.pairPreferred) flags.push("触发对子优先");
+  if (result.note) flags.push(`取值：${result.note}`);
+
+  detailsEl.textContent = flags.length ? flags.join("；") : "按点数最大取最优。";
+}
+
+  // ----- Core solver -----
+  // 规则优先级（高→低）：
+  // 1) specialPreferred: 上面两张 = ♠A + (J/Q/K)
+  // 2) pairPreferred: 上面两张是对子（同rank）
+  // 3) points: 上面两张点数（余0算10点）
+  function solveBest(hand) {
+    if (hand.length !== 5) return null;
+
+    const flexIdx = [];
+    for (let i = 0; i < 5; i++) {
+      if (is36Rank(hand[i].rank)) flexIdx.push(i);
+    }
+
+    const totalFlex = flexIdx.length;
+    const versions = 1 << totalFlex; // 2^k
+
+    // 10 combos of 3 indices out of 5
+    const combos3 = [];
+    for (let a = 0; a < 5; a++)
+      for (let b = a + 1; b < 5; b++)
+        for (let c = b + 1; c < 5; c++)
+          combos3.push([a, b, c]);
+
+    let best = null;
+
+    function better(a, b) {
+      // true if a better than b
+      if (a.specialPreferred !== b.specialPreferred) return a.specialPreferred;
+      if (a.pairPreferred !== b.pairPreferred) return a.pairPreferred;
+      return a.points > b.points;
+    }
+
+    for (let mask = 0; mask < versions; mask++) {
+      const pts = hand.map(c => c.basePoint);
+      const noteParts = [];
+
+      // apply 3/6 assignment
+      for (let j = 0; j < totalFlex; j++) {
+        const idx = flexIdx[j];
+        const original = hand[idx].rank; // "3" or "6"
+        const bit = (mask >> j) & 1;
+
+        // bit=0 => keep; bit=1 => swap
+        let val;
+        if (bit === 0) val = (original === "3") ? 3 : 6;
+        else val = (original === "3") ? 6 : 3;
+
+        pts[idx] = val;
+        if (bit === 1) noteParts.push(`${cardLabel(hand[idx])}当${val}`);
+      }
+
+      let bestHere = null;
+
+      for (const [i, j, k] of combos3) {
+        const sum3 = pts[i] + pts[j] + pts[k];
+        if (sum3 % 10 !== 0) continue; // must be 10 or 20
+
+        const used = new Set([i, j, k]);
+        const topIdx = [];
+        for (let t = 0; t < 5; t++) if (!used.has(t)) topIdx.push(t);
+        const t1 = topIdx[0], t2 = topIdx[1];
+
+        const topSum = pts[t1] + pts[t2];
+        const points = (topSum % 10 === 0) ? 10 : (topSum % 10);
+
+        // pair is by rank (e.g., 2&2, A&A, J&J)
+        const isPair = (hand[t1].rank === hand[t2].rank);
+
+        // special: top2 must be ♠A + (J/Q/K)
+        const topCard1 = hand[t1];
+        const topCard2 = hand[t2];
+        const hasSpadeAce = (topCard1.rank === "A" && topCard1.suit === "♠") ||
+                            (topCard2.rank === "A" && topCard2.suit === "♠");
+        const hasFace = isFaceJQK(topCard1.rank) || isFaceJQK(topCard2.rank);
+        const specialPreferred = hasSpadeAce && hasFace;
+
+        const candidate = {
+          points,
+          pairPreferred: isPair,
+          specialPreferred,
+          bottom3: [hand[i], hand[j], hand[k]],
+          top2: [hand[t1], hand[t2]],
+          note: noteParts.join("，")
+        };
+
+        if (!bestHere || better(candidate, bestHere)) bestHere = candidate;
+      }
+
+      if (!bestHere) continue;
+      if (!best || better(bestHere, best)) best = bestHere;
+    }
+
+    if (best) return best;
+
+    // No bull in any version
+    return {
+      points: 0,
+      pairPreferred: false,
+      specialPreferred: false,
+      bottom3: [],
+      top2: [],
+      note: ""
+    };
+  }
+
+  // ----- Controls -----
+  resetBtn.addEventListener("click", () => {
+    chosen = [];
+    renderAll();
+  });
+
+  undoBtn.addEventListener("click", () => {
+    chosen.pop();
+    renderAll();
+  });
+
+  function renderAll() {
+    renderDeck();
+    renderChosen();
+    if (chosen.length === 5) {
+      const result = solveBest(chosen);
+      renderResult(result);
+    } else {
+      renderResult(null);
+    }
+  }
+
+  renderAll();
+})();
+</script>
+</body>
+</html>
